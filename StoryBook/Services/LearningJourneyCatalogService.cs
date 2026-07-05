@@ -357,7 +357,7 @@ public sealed class LearningJourneyCatalogService
             _logger.LogWarning(
                 "Learning journey unavailable: {JourneySlug} {ReasonCode} {Count}",
                 journey.Slug,
-                diagnostic?.ReasonCode,
+                diagnostic!.ReasonCode,
                 storyItems.Count);
         }
 

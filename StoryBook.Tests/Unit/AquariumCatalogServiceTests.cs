@@ -35,18 +35,65 @@ public sealed class AquariumCatalogServiceTests
     }
 
     [Fact]
+    public void Invalid_catalog_logs_validation_errors_and_throws_clear_exception()
+    {
+        using TempContentFile file = TempContentFile.Write("{ \"version\": \"\", \"habitatCategories\": [], \"animals\": [] }");
+        RecordingLogger<AquariumCatalogService> logger = new();
+        AquariumCatalogService service = CreateService(logger, file.Path);
+
+        InvalidOperationException exception = Assert.Throws<InvalidOperationException>(() => service.GetProfiles());
+
+        Assert.Contains("failed validation", exception.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.True(logger.Contains(LogLevel.Error, "Catalog version is required"));
+        Assert.True(logger.Contains(LogLevel.Error, "exactly 15 aquarium animals"));
+    }
+
+    [Fact]
+    public void Absolute_content_path_loads_without_using_content_root()
+    {
+        string json = File.ReadAllText(Path.Combine(TestPaths.StoryBookRoot, "Data", "aquarium.json"));
+        using TempContentFile file = TempContentFile.Write(json);
+        AquariumCatalogService service = CreateService(contentPath: file.Path);
+
+        IReadOnlyList<AquariumAnimalProfile> profiles = service.GetProfiles();
+        IReadOnlyList<AquariumHabitatCategory> categories = service.GetHabitatCategories();
+
+        Assert.Equal(15, profiles.Count);
+        Assert.NotEmpty(categories);
+        Assert.Equal("clownfish", profiles[0].Slug);
+    }
+
+    [Fact]
+    public void Unexpected_load_exception_is_logged_and_rethrown()
+    {
+        RecordingLogger<AquariumCatalogService> logger = new();
+        AquariumCatalogService service = CreateService(logger, "bad\0path.json");
+
+        ArgumentException exception = Assert.Throws<ArgumentException>(() => service.GetProfiles());
+
+        Assert.NotNull(exception);
+        Assert.True(logger.Contains(LogLevel.Error, "Unexpected error"));
+    }
+
+    [Fact]
     public void TryGetBySlug_resolves_known_slug_and_logs_unknown_slug()
     {
         RecordingLogger<AquariumCatalogService> logger = new();
         AquariumCatalogService service = CreateService(logger);
 
         bool foundKnown = service.TryGetBySlug("clownfish", out AquariumAnimalProfile? known);
+        bool foundKnownWithWhitespace = service.TryGetBySlug(" SEAHORSE ", out AquariumAnimalProfile? knownWithWhitespace);
         bool foundUnknown = service.TryGetBySlug("not-a-real-slug", out AquariumAnimalProfile? unknown);
+        bool foundNull = service.TryGetBySlug(null, out AquariumAnimalProfile? nullSlug);
 
         Assert.True(foundKnown);
         Assert.Equal("小丑魚", known?.Names.Get(LanguageCode.ZhTW));
+        Assert.True(foundKnownWithWhitespace);
+        Assert.Equal("seahorse", knownWithWhitespace?.Slug);
         Assert.False(foundUnknown);
         Assert.Null(unknown);
+        Assert.False(foundNull);
+        Assert.Null(nullSlug);
         Assert.True(logger.Contains(LogLevel.Warning, "not-a-real-slug"));
     }
 
@@ -67,6 +114,8 @@ public sealed class AquariumCatalogServiceTests
 
         Assert.Null(service.GetPreviousProfile("not-a-real-slug"));
         Assert.Null(service.GetNextProfile("not-a-real-slug"));
+        Assert.Null(service.GetPreviousProfile(null));
+        Assert.Null(service.GetNextProfile(null));
     }
 
     [Fact]
@@ -106,8 +155,10 @@ public sealed class AquariumCatalogServiceTests
         Assert.Empty(service.Search("a", LanguageCode.En));
         Assert.Empty(service.Search("海", LanguageCode.ZhTW));
         Assert.Empty(service.Search("！", LanguageCode.ZhTW));
+        Assert.Empty(service.Search("   ! ", LanguageCode.ZhTW));
         Assert.True(service.IsQueryTooShort("a"));
         Assert.True(service.IsQueryTooShort("！"));
+        Assert.False(service.IsQueryTooShort(null));
         Assert.False(service.IsQueryTooShort("海馬"));
     }
 
@@ -170,5 +221,30 @@ public sealed class AquariumCatalogServiceTests
             new FakeWebHostEnvironment(TestPaths.StoryBookRoot),
             new AquariumContentValidator(),
             logger ?? new RecordingLogger<AquariumCatalogService>());
+    }
+
+    private sealed class TempContentFile : IDisposable
+    {
+        private TempContentFile(string path)
+        {
+            Path = path;
+        }
+
+        public string Path { get; }
+
+        public static TempContentFile Write(string contents)
+        {
+            string path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"storybook-aquarium-{Guid.NewGuid():N}.json");
+            File.WriteAllText(path, contents);
+            return new TempContentFile(path);
+        }
+
+        public void Dispose()
+        {
+            if (File.Exists(Path))
+            {
+                File.Delete(Path);
+            }
+        }
     }
 }

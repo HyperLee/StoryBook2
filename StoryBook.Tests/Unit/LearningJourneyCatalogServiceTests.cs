@@ -70,6 +70,35 @@ public sealed class LearningJourneyCatalogServiceTests
     }
 
     [Fact]
+    public void TryGetJourneyBySlug_and_story_helpers_handle_blank_unknown_and_trimmed_slugs()
+    {
+        RecordingLogger<LearningJourneyCatalogService> logger = new();
+        LearningJourneyCatalogService service = CreateService(logger: logger);
+
+        bool blankFound = service.TryGetJourneyBySlug("   ", out LearningJourney? blankJourney);
+        bool unknownFound = service.TryGetJourneyBySlug(" missing-trail ", out LearningJourney? unknownJourney);
+        bool knownFound = service.TryGetJourneyBySlug(" CLEVER-HUNTERS ", out LearningJourney? knownJourney);
+        IReadOnlyList<JourneyStoryItem> missingItems = service.GetStoryItems("missing-trail");
+        string? missingStartHref = service.GetStartReadingHref("missing-trail");
+        JourneyAvailabilityStatus missingStatus = service.GetAvailabilityStatus(" Missing-Trail ");
+        JourneyAvailabilityStatus nullStatus = service.GetAvailabilityStatus(null);
+
+        Assert.False(blankFound);
+        Assert.Null(blankJourney);
+        Assert.False(unknownFound);
+        Assert.Null(unknownJourney);
+        Assert.True(knownFound);
+        Assert.Equal("clever-hunters", knownJourney?.Slug);
+        Assert.Empty(missingItems);
+        Assert.Null(missingStartHref);
+        Assert.Equal(JourneyAvailabilityState.NotFound, missingStatus.State);
+        Assert.Equal("missing-trail", missingStatus.JourneySlug);
+        Assert.Equal(JourneyAvailabilityState.NotFound, nullStatus.State);
+        Assert.Equal(string.Empty, nullStatus.JourneySlug);
+        Assert.True(logger.Contains(Microsoft.Extensions.Logging.LogLevel.Warning, "missing-trail"));
+    }
+
+    [Fact]
     public void GetSnapshot_hides_not_enough_and_too_many_journeys_and_reports_statuses()
     {
         string path = WriteCatalog(
@@ -129,6 +158,25 @@ public sealed class LearningJourneyCatalogServiceTests
     }
 
     [Fact]
+    public void GetStoryItems_filters_missing_dinosaur_references_and_reports_not_enough_items()
+    {
+        string path = WriteCatalog(CreateJourney("missing-dino-trail", references:
+        [
+            Ref("dinosaurs", "missing-tyrannosaurus", 1),
+            Ref("dinosaurs", "triceratops", 2),
+            Ref("aquarium", "shark", 3)
+        ]));
+        LearningJourneyCatalogService service = CreateService(journeyContentPath: path);
+
+        IReadOnlyList<JourneyStoryItem> items = service.GetStoryItems("missing-dino-trail");
+        JourneyAvailabilityStatus status = service.GetAvailabilityStatus("missing-dino-trail");
+
+        Assert.Equal(["dinosaurs:triceratops", "aquarium:shark"], items.Select(item => item.StableId));
+        Assert.Equal(JourneyAvailabilityState.NotEnoughItems, status.State);
+        Assert.Equal(2, status.ValidItemCount);
+    }
+
+    [Fact]
     public void GetSnapshot_reports_source_failure_and_all_sources_failed_with_sanitized_diagnostics()
     {
         RecordingLogger<LearningJourneyCatalogService> logger = new();
@@ -153,6 +201,75 @@ public sealed class LearningJourneyCatalogServiceTests
 
         Assert.True(allFailedSnapshot.HasAllSourcesFailed);
         Assert.False(allFailedSnapshot.HasAnyAvailableJourney);
+    }
+
+    [Fact]
+    public void GetAvailabilityStatus_reports_source_unavailable_when_referenced_source_cannot_load()
+    {
+        string path = WriteCatalog(CreateJourney("aquarium-only-trail", references:
+        [
+            Ref("aquarium", "shark", 1),
+            Ref("aquarium", "octopus", 2),
+            Ref("aquarium", "clownfish", 3)
+        ]));
+        LearningJourneyCatalogService service = CreateService(
+            journeyContentPath: path,
+            aquariumContentPath: "Data/not-found-aquarium.json");
+
+        JourneyCatalogSnapshot snapshot = service.GetSnapshot();
+        JourneyAvailabilityStatus status = service.GetAvailabilityStatus("aquarium-only-trail");
+
+        Assert.Empty(snapshot.AvailableJourneys);
+        Assert.Contains(snapshot.UnavailableStatuses, item =>
+            item.JourneySlug == "aquarium-only-trail"
+            && item.State == JourneyAvailabilityState.SourceUnavailable);
+        Assert.Equal(JourneyAvailabilityState.SourceUnavailable, status.State);
+        Assert.Equal("source-unavailable", status.DiagnosticSummary?.ReasonCode);
+        Assert.Contains("躲起來", status.GetFriendlyMessage(LanguageCode.ZhTW));
+        Assert.Contains("hiding", status.GetFriendlyMessage(LanguageCode.En), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void GetAvailabilityStatus_keeps_journey_available_when_minimum_items_resolve_despite_unavailable_extra_source()
+    {
+        string path = WriteCatalog(CreateJourney("mostly-dino-trail", references:
+        [
+            Ref("dinosaurs", "tyrannosaurus-rex", 1),
+            Ref("dinosaurs", "triceratops", 2),
+            Ref("dinosaurs", "stegosaurus", 3),
+            Ref("aquarium", "shark", 4)
+        ]));
+        LearningJourneyCatalogService service = CreateService(
+            journeyContentPath: path,
+            aquariumContentPath: "Data/not-found-aquarium.json");
+
+        JourneyAvailabilityStatus status = service.GetAvailabilityStatus("mostly-dino-trail");
+
+        Assert.Equal(JourneyAvailabilityState.Available, status.State);
+        Assert.True(status.CanAppearInList);
+        Assert.Equal(3, status.ValidItemCount);
+    }
+
+    [Fact]
+    public void GetSnapshot_throws_clear_exception_for_missing_or_invalid_journey_catalog()
+    {
+        RecordingLogger<LearningJourneyCatalogService> missingLogger = new();
+        LearningJourneyCatalogService missingService = CreateService(
+            journeyContentPath: "Data/not-found-journeys.json",
+            logger: missingLogger);
+        string invalidPath = WriteRawCatalog("{ \"journeys\": [] }");
+        RecordingLogger<LearningJourneyCatalogService> invalidLogger = new();
+        LearningJourneyCatalogService invalidService = CreateService(
+            journeyContentPath: invalidPath,
+            logger: invalidLogger);
+
+        InvalidOperationException missingException = Assert.Throws<InvalidOperationException>(() => missingService.GetSnapshot());
+        InvalidOperationException invalidException = Assert.Throws<InvalidOperationException>(() => invalidService.GetSnapshot());
+
+        Assert.Contains("could not be loaded", missingException.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.True(missingLogger.Contains(Microsoft.Extensions.Logging.LogLevel.Error, "catalog-load-failed"));
+        Assert.Contains("failed validation", invalidException.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.True(invalidLogger.Contains(Microsoft.Extensions.Logging.LogLevel.Error, "needs at least one journey"));
     }
 
     private static LearningJourneyCatalogService CreateService(
@@ -187,6 +304,11 @@ public sealed class LearningJourneyCatalogServiceTests
         string json = JsonSerializer.Serialize(
             new JourneyCatalog { Journeys = journeys.ToList() },
             new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        return WriteRawCatalog(json);
+    }
+
+    private static string WriteRawCatalog(string json)
+    {
         string path = Path.Combine(Path.GetTempPath(), $"storybook-journeys-{Guid.NewGuid():N}.json");
         File.WriteAllText(path, json);
         return path;

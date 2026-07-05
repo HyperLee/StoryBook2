@@ -23,18 +23,75 @@ public sealed class DinosaurCatalogServiceTests
     }
 
     [Fact]
+    public void Load_failure_logs_path_and_throws_io_exception()
+    {
+        RecordingLogger<DinosaurCatalogService> logger = new();
+        DinosaurCatalogService service = CreateService(logger, "Data/missing-dinosaurs.json");
+
+        IOException exception = Assert.ThrowsAny<IOException>(() => service.GetProfiles());
+
+        Assert.NotNull(exception);
+        Assert.True(logger.Contains(LogLevel.Error, "missing-dinosaurs.json"));
+    }
+
+    [Fact]
+    public void Invalid_catalog_logs_validation_errors_and_throws_clear_exception()
+    {
+        using TempContentFile file = TempContentFile.Write("{ \"version\": \"\", \"profiles\": [] }");
+        RecordingLogger<DinosaurCatalogService> logger = new();
+        DinosaurCatalogService service = CreateService(logger, file.Path);
+
+        InvalidOperationException exception = Assert.Throws<InvalidOperationException>(() => service.GetProfiles());
+
+        Assert.Contains("failed validation", exception.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.True(logger.Contains(LogLevel.Error, "Catalog version is required"));
+        Assert.True(logger.Contains(LogLevel.Error, "exactly 8 profiles"));
+    }
+
+    [Fact]
+    public void Absolute_content_path_loads_without_using_content_root()
+    {
+        string json = File.ReadAllText(Path.Combine(TestPaths.StoryBookRoot, "Data", "dinosaurs.json"));
+        using TempContentFile file = TempContentFile.Write(json);
+        DinosaurCatalogService service = CreateService(contentPath: file.Path);
+
+        IReadOnlyList<DinosaurProfile> profiles = service.GetProfiles();
+
+        Assert.Equal(8, profiles.Count);
+        Assert.Equal("tyrannosaurus-rex", profiles[0].Slug);
+    }
+
+    [Fact]
+    public void Unexpected_load_exception_is_logged_and_rethrown()
+    {
+        RecordingLogger<DinosaurCatalogService> logger = new();
+        DinosaurCatalogService service = CreateService(logger, "bad\0path.json");
+
+        ArgumentException exception = Assert.Throws<ArgumentException>(() => service.GetProfiles());
+
+        Assert.NotNull(exception);
+        Assert.True(logger.Contains(LogLevel.Error, "Unexpected error"));
+    }
+
+    [Fact]
     public void TryGetBySlug_resolves_known_slug_and_logs_unknown_slug()
     {
         RecordingLogger<DinosaurCatalogService> logger = new();
         DinosaurCatalogService service = CreateService(logger);
 
         bool foundKnown = service.TryGetBySlug("tyrannosaurus-rex", out DinosaurProfile? known);
+        bool foundKnownWithWhitespace = service.TryGetBySlug(" TRICERATOPS ", out DinosaurProfile? knownWithWhitespace);
         bool foundUnknown = service.TryGetBySlug("not-a-real-slug", out DinosaurProfile? unknown);
+        bool foundNull = service.TryGetBySlug(null, out DinosaurProfile? nullSlug);
 
         Assert.True(foundKnown);
         Assert.Equal("暴龍", known?.Names.Get(LanguageCode.ZhTW));
+        Assert.True(foundKnownWithWhitespace);
+        Assert.Equal("triceratops", knownWithWhitespace?.Slug);
         Assert.False(foundUnknown);
         Assert.Null(unknown);
+        Assert.False(foundNull);
+        Assert.Null(nullSlug);
         Assert.True(logger.Contains(LogLevel.Warning, "not-a-real-slug"));
     }
 
@@ -100,6 +157,8 @@ public sealed class DinosaurCatalogServiceTests
 
         Assert.Null(service.GetPreviousProfile("not-a-real-slug"));
         Assert.Null(service.GetNextProfile("not-a-real-slug"));
+        Assert.Null(service.GetPreviousProfile(null));
+        Assert.Null(service.GetNextProfile(null));
     }
 
     [Fact]
@@ -116,12 +175,39 @@ public sealed class DinosaurCatalogServiceTests
         Assert.Equal(8, service.Search("   ", LanguageCode.En).Count);
     }
 
-    private static DinosaurCatalogService CreateService(RecordingLogger<DinosaurCatalogService>? logger = null)
+    private static DinosaurCatalogService CreateService(
+        RecordingLogger<DinosaurCatalogService>? logger = null,
+        string contentPath = "Data/dinosaurs.json")
     {
         return new DinosaurCatalogService(
-            Options.Create(new DinosaurCatalogOptions()),
+            Options.Create(new DinosaurCatalogOptions { ContentPath = contentPath }),
             new FakeWebHostEnvironment(TestPaths.StoryBookRoot),
             new DinosaurContentValidator(),
             logger ?? new RecordingLogger<DinosaurCatalogService>());
+    }
+
+    private sealed class TempContentFile : IDisposable
+    {
+        private TempContentFile(string path)
+        {
+            Path = path;
+        }
+
+        public string Path { get; }
+
+        public static TempContentFile Write(string contents)
+        {
+            string path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"storybook-dinosaurs-{Guid.NewGuid():N}.json");
+            File.WriteAllText(path, contents);
+            return new TempContentFile(path);
+        }
+
+        public void Dispose()
+        {
+            if (File.Exists(Path))
+            {
+                File.Delete(Path);
+            }
+        }
     }
 }
