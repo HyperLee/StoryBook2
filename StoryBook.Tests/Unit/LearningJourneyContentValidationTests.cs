@@ -6,6 +6,38 @@ namespace StoryBook.Tests.Unit;
 public sealed class LearningJourneyContentValidationTests
 {
     [Fact]
+    public void ValidateCatalog_reports_null_empty_goals_and_missing_reference_errors()
+    {
+        LearningJourneyContentValidator validator = new();
+        JourneyCatalog emptyCatalog = new();
+        JourneyCatalog tooManyGoalsAndNoReferences = new()
+        {
+            Journeys =
+            [
+                CreateJourney(
+                    slug: "crowded-goals",
+                    goals:
+                    [
+                        Text("一", "One"),
+                        Text("二", "Two"),
+                        Text("三", "Three"),
+                        Text("四", "Four")
+                    ],
+                    references: [])
+            ]
+        };
+
+        LearningJourneyContentValidationResult nullResult = validator.ValidateCatalog(null);
+        LearningJourneyContentValidationResult emptyResult = validator.ValidateCatalog(emptyCatalog);
+        LearningJourneyContentValidationResult tooManyGoalsResult = validator.ValidateCatalog(tooManyGoalsAndNoReferences);
+
+        Assert.Contains(nullResult.Errors, error => error.Contains("missing", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(emptyResult.Errors, error => error.Contains("at least one journey", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(tooManyGoalsResult.Errors, error => error.Contains("learningGoals must contain 1-3", StringComparison.Ordinal));
+        Assert.Contains(tooManyGoalsResult.Errors, error => error.Contains("storyReferences must not be empty", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void ValidateCatalog_reports_slug_text_goal_minutes_source_and_reference_sort_order_errors()
     {
         LearningJourneyContentValidator validator = new();
@@ -14,7 +46,7 @@ public sealed class LearningJourneyContentValidationTests
             Journeys =
             [
                 CreateJourney(
-                    slug: "Bad Slug",
+                    slug: "",
                     sortOrder: 0,
                     title: new JourneyText { ZhTW = "", En = "" },
                     goals: [],
@@ -40,6 +72,24 @@ public sealed class LearningJourneyContentValidationTests
         Assert.Contains(result.Errors, error => error.Contains("ageGuidance", StringComparison.OrdinalIgnoreCase));
         Assert.Contains(result.Errors, error => error.Contains("source", StringComparison.OrdinalIgnoreCase));
         Assert.Contains(result.Errors, error => error.Contains("sortOrder", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void ValidateCatalog_accepts_valid_journey_content()
+    {
+        LearningJourneyContentValidator validator = new();
+        JourneyCatalog catalog = new()
+        {
+            Journeys =
+            [
+                CreateJourney("ready-trail"),
+                CreateJourney("second-trail", sortOrder: 2)
+            ]
+        };
+
+        LearningJourneyContentValidationResult result = validator.ValidateCatalog(catalog);
+
+        Assert.True(result.IsValid, string.Join(Environment.NewLine, result.Errors));
     }
 
     [Fact]

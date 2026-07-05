@@ -16,6 +16,9 @@ public sealed class ExplorationCatalogServiceTests
         var snapshot = service.GetSnapshot();
 
         Assert.Equal(23, snapshot.Items.Count);
+        Assert.True(snapshot.HasAvailableSource);
+        Assert.False(snapshot.HasPartialFailure);
+        Assert.False(snapshot.HasAllSourcesFailed);
         Assert.Equal(2, snapshot.SourceStatuses.Count);
         Assert.All(snapshot.SourceStatuses, status => Assert.True(status.IsAvailable));
         Assert.Equal(
@@ -49,6 +52,9 @@ public sealed class ExplorationCatalogServiceTests
         var snapshot = service.GetSnapshot();
 
         Assert.NotEmpty(snapshot.Items);
+        Assert.True(snapshot.HasAvailableSource);
+        Assert.True(snapshot.HasPartialFailure);
+        Assert.False(snapshot.HasAllSourcesFailed);
         Assert.Contains(snapshot.Items, item => item.Source == ExplorationSourceType.Dinosaurs);
         Assert.DoesNotContain(snapshot.Items, item => item.Source == ExplorationSourceType.Aquarium);
         ExplorationSourceStatus aquarium = Assert.Single(snapshot.SourceStatuses, status => status.Source == ExplorationSourceType.Aquarium);
@@ -71,6 +77,9 @@ public sealed class ExplorationCatalogServiceTests
         var snapshot = service.GetSnapshot();
 
         Assert.Empty(snapshot.Items);
+        Assert.False(snapshot.HasAvailableSource);
+        Assert.False(snapshot.HasPartialFailure);
+        Assert.True(snapshot.HasAllSourcesFailed);
         Assert.Equal(2, snapshot.SourceStatuses.Count);
         Assert.All(snapshot.SourceStatuses, status =>
         {

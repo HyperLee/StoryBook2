@@ -19,6 +19,23 @@ public sealed class QuizCatalogServiceTests
     }
 
     [Fact]
+    public void GetSnapshot_loads_default_relative_content_path()
+    {
+        QuizCatalogService service = new(
+            Options.Create(new QuizCatalogOptions()),
+            new FakeWebHostEnvironment(TestPaths.StoryBookRoot),
+            new QuizContentValidator(),
+            CreateDinosaurCatalog("Data/dinosaurs.json"),
+            CreateAquariumCatalog("Data/aquarium.json"),
+            new RecordingLogger<QuizCatalogService>());
+
+        QuizCatalogSnapshot snapshot = service.GetSnapshot();
+
+        Assert.True(snapshot.HasAnyQuestion);
+        Assert.Equal(2, snapshot.SourceStatuses.Count);
+    }
+
+    [Fact]
     public void GetQuestionViews_uses_stable_source_sort_order_sort_order_and_id()
     {
         using QuizCatalogServiceTestContext context = CreateContext(
@@ -63,6 +80,23 @@ public sealed class QuizCatalogServiceTests
         Assert.Equal("a-dino", context.Service.GetNextQuestionId(QuizScope.Dinosaurs, "b-dino"));
         Assert.Equal("a-dino", context.Service.GetNextQuestionId(QuizScope.Dinosaurs, "unknown"));
         Assert.Equal("a-aquarium", context.Service.GetNextQuestionId(QuizScope.Aquarium, "a-aquarium"));
+    }
+
+    [Fact]
+    public void Empty_scope_returns_no_question_no_next_id_and_needs_selection_result()
+    {
+        using QuizCatalogServiceTestContext context = CreateContext(CreateQuestion("a-aquarium", "aquarium", 1));
+
+        QuizQuestionView? view = context.Service.GetQuestionView(QuizScope.Dinosaurs, "missing", LanguageCode.ZhTW);
+        string? nextId = context.Service.GetNextQuestionId(QuizScope.Dinosaurs, "missing");
+        QuizAnswerResult result = context.Service.EvaluateAnswer(QuizScope.Dinosaurs, " Missing ", "one", LanguageCode.En);
+
+        Assert.Null(view);
+        Assert.Null(nextId);
+        Assert.False(result.IsAnswered);
+        Assert.Equal("missing", result.QuestionId);
+        Assert.Equal("one", result.SelectedOptionId);
+        Assert.Contains("choose one answer", result.GetFeedback(LanguageCode.En), StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -169,6 +203,61 @@ public sealed class QuizCatalogServiceTests
     }
 
     [Fact]
+    public void GetSnapshot_reports_invalid_or_unreadable_root_catalog_as_unavailable_without_throwing()
+    {
+        RecordingLogger<QuizCatalogService> invalidLogger = new();
+        using QuizCatalogServiceTestContext invalidContext = CreateContextFromJson(
+            "{ \"version\": 2, \"questions\": [] }",
+            invalidLogger);
+        RecordingLogger<QuizCatalogService> unreadableLogger = new();
+        using QuizCatalogServiceTestContext unreadableContext = CreateContextFromJson(
+            "{ not valid json",
+            unreadableLogger);
+
+        QuizCatalogSnapshot invalidSnapshot = invalidContext.Service.GetSnapshot();
+        QuizCatalogSnapshot unreadableSnapshot = unreadableContext.Service.GetSnapshot();
+
+        Assert.Empty(invalidSnapshot.Questions);
+        Assert.True(invalidSnapshot.HasAllSourcesFailed);
+        Assert.All(invalidSnapshot.SourceStatuses, status => Assert.Equal("catalog-invalid", status.ReasonCode));
+        Assert.True(invalidLogger.Contains(Microsoft.Extensions.Logging.LogLevel.Warning, "root validation failed"));
+
+        Assert.Empty(unreadableSnapshot.Questions);
+        Assert.True(unreadableSnapshot.HasAllSourcesFailed);
+        Assert.All(unreadableSnapshot.SourceStatuses, status => Assert.Equal("catalog-load-failed", status.ReasonCode));
+        Assert.True(unreadableLogger.Contains(Microsoft.Extensions.Logging.LogLevel.Warning, "catalog-load-failed"));
+    }
+
+    [Fact]
+    public void GetSnapshot_reports_available_source_with_zero_questions_as_source_empty()
+    {
+        using QuizCatalogServiceTestContext context = CreateContext(CreateQuestion("valid-dino", "dinosaurs", 1, "triceratops"));
+
+        QuizCatalogSnapshot snapshot = context.Service.GetSnapshot();
+
+        QuizSourceStatus aquarium = Assert.Single(snapshot.SourceStatuses, status => status.Source == ExplorationSourceType.Aquarium);
+        Assert.True(aquarium.IsAvailable);
+        Assert.Equal(15, aquarium.StoryCount);
+        Assert.Equal(0, aquarium.QuestionCount);
+        Assert.Equal("source-empty", aquarium.ReasonCode);
+        Assert.False(string.IsNullOrWhiteSpace(aquarium.GetFriendlyMessage(LanguageCode.ZhTW)));
+    }
+
+    [Fact]
+    public void GetSnapshot_rejects_missing_aquarium_related_story_reference()
+    {
+        QuizQuestion valid = CreateQuestion("valid-aquarium", "aquarium", 1, "clownfish");
+        QuizQuestion missingAquarium = CreateQuestion("missing-aquarium", "aquarium", 2, "missing-clownfish");
+        using QuizCatalogServiceTestContext context = CreateContext(valid, missingAquarium);
+
+        QuizCatalogSnapshot snapshot = context.Service.GetSnapshot();
+
+        QuizQuestion remaining = Assert.Single(snapshot.Questions);
+        Assert.Equal("valid-aquarium", remaining.Id);
+        Assert.Equal(1, snapshot.InvalidQuestionCount);
+    }
+
+    [Fact]
     public void GetSnapshot_reports_source_failure_status_friendly_message_and_sanitized_logging()
     {
         RecordingLogger<QuizCatalogService> logger = new();
@@ -226,6 +315,24 @@ public sealed class QuizCatalogServiceTests
     private static QuizCatalogServiceTestContext CreateContext(params QuizQuestion[] questions)
     {
         return CreateContextWithStoryPaths(questions);
+    }
+
+    private static QuizCatalogServiceTestContext CreateContextFromJson(
+        string json,
+        RecordingLogger<QuizCatalogService>? logger = null)
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"storybook-quiz-{Guid.NewGuid():N}.json");
+        File.WriteAllText(path, json);
+
+        QuizCatalogService service = new(
+            Options.Create(new QuizCatalogOptions { ContentPath = path }),
+            new FakeWebHostEnvironment(TestPaths.StoryBookRoot),
+            new QuizContentValidator(),
+            CreateDinosaurCatalog("Data/dinosaurs.json"),
+            CreateAquariumCatalog("Data/aquarium.json"),
+            logger ?? new RecordingLogger<QuizCatalogService>());
+
+        return new QuizCatalogServiceTestContext(path, service);
     }
 
     private static QuizCatalogServiceTestContext CreateContextWithStoryPaths(

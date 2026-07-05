@@ -82,6 +82,42 @@ public sealed class ExplorationSearchServiceTests
     }
 
     [Fact]
+    public void SelectFacet_ignores_blank_group_and_blank_value_removes_existing_selection()
+    {
+        ExplorationSearchService service = new();
+        Dictionary<string, string> selected = new(StringComparer.Ordinal)
+        {
+            ["source"] = "dinosaurs"
+        };
+
+        IReadOnlyDictionary<string, string> unchanged = service.SelectFacet(selected, "   ", "aquarium");
+        IReadOnlyDictionary<string, string> removed = service.SelectFacet(selected, "source", "   ");
+
+        Assert.Equal("dinosaurs", unchanged["source"]);
+        Assert.Empty(removed);
+    }
+
+    [Fact]
+    public void Search_without_query_or_filters_returns_all_mode_and_normalizes_blank_facets()
+    {
+        ExplorationSearchService service = new();
+        IReadOnlyList<ExplorationItem> items = CreateItems();
+        Dictionary<string, string> blankFacets = new(StringComparer.Ordinal)
+        {
+            [""] = "dinosaurs",
+            ["source"] = "   "
+        };
+
+        ExplorationSearchResult noFacets = service.Search(items, null, null, LanguageCode.ZhTW);
+        ExplorationSearchResult blankFacetResult = service.Search(items, null, blankFacets, LanguageCode.ZhTW);
+
+        Assert.Equal(ExplorationResultMode.All, noFacets.State.ResultMode);
+        Assert.Equal(items.Count, noFacets.State.VisibleResultCount);
+        Assert.Equal(ExplorationResultMode.All, blankFacetResult.State.ResultMode);
+        Assert.Empty(blankFacetResult.State.SelectedFacetValues);
+    }
+
+    [Fact]
     public void Search_applies_facets_with_and_behavior_and_stable_order()
     {
         ExplorationSearchService service = new();
